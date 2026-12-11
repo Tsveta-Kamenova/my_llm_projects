@@ -1,37 +1,71 @@
-from bs4 import BeautifulSoup
+from functools import lru_cache
+from urllib.parse import urljoin, urldefrag, urlparse
+
 import requests
+from bs4 import BeautifulSoup
 
-
-# Standard headers to fetch a website
-headers = {
+HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/117.0.0.0 Safari/537.36"
 }
 
+# Tags that rarely contain the page's real content
+NOISE_TAGS = ["script", "style", "noscript", "svg", "img", "input",
+              "form", "nav", "header", "footer", "aside"]
 
-def fetch_website_contents(url):
-    """
-    Return the title and contents of the website at the given url;
-    truncate to 2,000 characters as a sensible limit
-    """
-    response = requests.get(url, headers=headers)
-    soup = BeautifulSoup(response.content, "html.parser")
-    title = soup.title.string if soup.title else "No title found"
-    if soup.body:
-        for irrelevant in soup.body(["script", "style", "img", "input"]):
-            irrelevant.decompose()
-        text = soup.body.get_text(separator="\n", strip=True)
-    else:
-        text = ""
-    return (title + "\n\n" + text)[:2_000]
+# One shared session reuses connections between requests
+session = requests.Session()
+session.headers.update(HEADERS)
 
 
-def fetch_website_links(url):
-    """
-    Return the links on the webiste at the given url
-    I realize this is inefficient as we're parsing twice! This is to keep the code in the lab simple.
-    Feel free to use a class and optimize it!
-    """
-    response = requests.get(url, headers=headers)
-    soup = BeautifulSoup(response.content, "html.parser")
-    links = [link.get("href") for link in soup.find_all("a")]
-    return [link for link in links if link]
+@lru_cache(maxsize=64)
+def _fetch_html(url):
+    """Download a page once and keep the raw bytes, so repeated calls
+    for the same URL do not download it again."""
+    response = session.get(url, timeout=10)
+    response.raise_for_status()
+    content_type = response.headers.get("Content-Type", "")
+    if "html" not in content_type.lower():
+        raise ValueError(f"Not an HTML page ({content_type or 'unknown type'}): {url}")
+    return response.content
+
+
+def fetch_website_contents(url, max_chars=2_000):
+    """Return the title and main text of the page, cut at a line break
+    so it never ends in the middle of a word."""
+    soup = BeautifulSoup(_fetch_html(url), "html.parser")
+    title = soup.title.get_text(strip=True) if soup.title else "No title found"
+
+    # Prefer the main content area when the page marks one
+    container = soup.find("main") or soup.find("article") or soup.body
+
+    text = ""
+    if container:
+        for tag in container(NOISE_TAGS):
+            tag.decompose()
+        text = container.get_text(separator="\n", strip=True)
+
+    result = f"{title}\n\n{text}"
+    if len(result) <= max_chars:
+        return result
+    cut = result[:max_chars]
+    return cut.rsplit("\n", 1)[0] if "\n" in cut else cut
+
+
+def fetch_website_links(url, same_site_only=False):
+    """Return clean, absolute, de-duplicated http(s) links found on the page."""
+    soup = BeautifulSoup(_fetch_html(url), "html.parser")
+    site = urlparse(url).netloc
+    links = []
+
+    for a in soup.find_all("a", href=True):
+        href = a["href"].strip()
+        if not href or href.startswith("#"):
+            continue
+        absolute, _ = urldefrag(urljoin(url, href))
+        if urlparse(absolute).scheme not in ("http", "https"):
+            continue  # skips mailto:, tel:, javascript:
+        if same_site_only and urlparse(absolute).netloc != site:
+            continue
+        links.append(absolute)
+
+    return list(dict.fromkeys(links))  # removes duplicates, keeps order
