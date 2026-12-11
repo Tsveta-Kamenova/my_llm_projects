@@ -1,0 +1,7 @@
+openai
+python-dotenv
+tiktoken
+youtube-transcript-api
+requests
+beautifulsoup4
+ipykernel
