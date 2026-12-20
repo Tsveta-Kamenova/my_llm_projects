@@ -29,7 +29,7 @@ def _fetch_html(url):
     return response.content
 
 
-def fetch_website_contents(url, max_chars=2_000):
+def fetch_website_contents(url, max_chars=20_000):
     """Return the title and main text of the page, cut at a line break
     so it never ends in the middle of a word."""
     soup = BeautifulSoup(_fetch_html(url), "html.parser")
@@ -37,10 +37,14 @@ def fetch_website_contents(url, max_chars=2_000):
 
     # Prefer the main content area when the page marks one
     container = soup.find("main") or soup.find("article") or soup.body
-
+    
     text = ""
     if container:
-        for tag in container(NOISE_TAGS):
+        # Inside <main> or <article>, a <header> or <footer> usually belongs to the content
+        noise = NOISE_TAGS if container is soup.body else [
+            t for t in NOISE_TAGS if t not in ("header", "footer")
+        ]
+        for tag in container(noise):
             tag.decompose()
         text = container.get_text(separator="\n", strip=True)
 
